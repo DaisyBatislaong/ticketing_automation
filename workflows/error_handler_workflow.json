@@ -1,0 +1,78 @@
+{
+  "name": "Error Handler — Support Ticket Router",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "node_error_trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "notes": "Receives error context from any workflow that has this set as its Error Workflow. Payload includes: execution.id, execution.url, error.message, error.node.name, workflow.name."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "__rl": true,
+          "mode": "id"
+        },
+        "sheetName": {
+          "value": "Errors",
+          "__rl": true,
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.setZone('Asia/Manila').toISO() }}",
+            "Workflow": "={{ $json.workflow.name }}",
+            "Execution ID": "={{ $json.execution.id }}",
+            "Execution URL": "={{ $json.execution.url }}",
+            "Error Node": "={{ $json.error.node?.name ?? 'unknown' }}",
+            "Error Message": "={{ $json.error.message }}",
+            "Error Description": "={{ $json.error.description ?? '' }}"
+          }
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "node_error_log",
+      "name": "Log Error to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": "Appends error details to the Errors tab of the same Google Sheet. This is the audit trail for all workflow failures."
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  },
+  "tags": [
+    { "name": "error-handling" },
+    { "name": "infrastructure" }
+  ],
+  "id": "error_handler_support_router"
+}

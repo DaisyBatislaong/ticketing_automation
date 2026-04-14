@@ -1,0 +1,83 @@
+{
+  "name": "Dummy Email Sender — Test Utility",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "node_manual_trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "notes": "Run manually to send 20 dummy support emails to dtechimperium@gmail.com. The router workflow will pick them up on the next poll cycle."
+    },
+    {
+      "parameters": {
+        "jsCode": "/*\n * Node: Generate Email Data\n * Purpose: Produce 20 dummy support email payloads to send to the monitored\n * Gmail inbox. Covers all 4 categories and all 4 priority levels.\n *\n * Input:  Manual Trigger (no data)\n * Output: 20 items, one per dummy email\n */\n\ntry {\n  const emails = [\n    { subject: 'Payment failed — account suspended', body: 'Hi Support Team,\\n\\nOur payment failed and our account is now suspended. We have a client demo in 2 hours and cannot access anything. This is a production emergency.\\n\\nRegards,\\nSarah Chen' },\n    { subject: 'Question about my invoice for March', body: 'Hi,\\n\\nI received my invoice for March and noticed I was charged for 5 seats but we only have 3 active users. Can you clarify this discrepancy?\\n\\nThanks,\\nMike Torres' },\n    { subject: 'API returning 500 errors — production down', body: 'Hi,\\n\\nOur entire integration is broken. Your API has been returning 500 errors for the last 30 minutes. All our customers are affected. Need immediate assistance.\\n\\nDev Team' },\n    { subject: 'Webhook not firing for new user signups', body: 'Hello,\\n\\nThe webhook we configured for new user signup events stopped firing yesterday. Our endpoint is receiving nothing. Last successful delivery was 2 days ago.\\n\\nJames Wu' },\n    { subject: 'Interested in enterprise plan pricing', body: 'Hello,\\n\\nWe are evaluating your platform for a 200-seat deployment. Can you send over enterprise pricing and connect us with an account executive?\\n\\nProcurement Team' },\n    { subject: 'Can we schedule a demo?', body: 'Hey,\\n\\nJust discovered your product. We are a small team of 4. Would love a quick demo to see if it is a good fit.\\n\\nThanks!' },\n    { subject: 'How do I export my data?', body: 'Hi,\\n\\nI want to export all our project data as a CSV. I looked through the settings but could not find the export option. Is this possible?\\n\\nThanks,\\nLisa Park' },\n    { subject: 'Love the new dashboard update', body: 'Hi team,\\n\\nJust wanted to say the new dashboard redesign is fantastic. The filtering options save our team so much time. Keep up the great work!\\n\\nA happy customer' },\n    { subject: 'Subscription auto-renewed but we cancelled last month', body: 'Hi,\\n\\nWe submitted a cancellation request on March 1st but were still charged the full annual fee of $1,200 on March 15th. Please refund and confirm the cancellation.\\n\\nAccounts Team' },\n    { subject: 'Can I get a receipt for my last payment?', body: 'Hi,\\n\\nI need a PDF receipt for our February payment for our accounting records. Could you email it to our finance department?\\n\\nThanks' },\n    { subject: 'Two-factor authentication not sending SMS codes', body: 'Hi,\\n\\nSince yesterday I am not receiving SMS verification codes when logging in. I have tried 3 different phones and none received the code. I can still log in via email link but SMS is broken.\\n\\nMarco Reyes' },\n    { subject: 'Dark mode not saving my preference', body: 'Hi,\\n\\nEvery time I refresh the page the app reverts to light mode even though I set dark mode in preferences. Minor issue but annoying. Running Chrome 122 on Windows 11.\\n\\nThanks' },\n    { subject: 'Need contract and MSA for legal review before purchase', body: 'Hi,\\n\\nWe are ready to proceed with a 500-seat contract but our legal team needs to review your MSA and DPA first. Can you send those documents and assign us an account manager?\\n\\nLegal Team' },\n    { subject: 'Do you offer nonprofit discounts?', body: 'Hi,\\n\\nWe are a registered 501(c)(3) nonprofit interested in your platform for volunteer management. Do you offer discounted pricing? We have about 15 users.\\n\\nThanks' },\n    { subject: 'Possible data breach — unauthorized logins detected', body: 'Hi,\\n\\nOur security monitoring flagged 3 unauthorized login attempts to our admin account from IPs in Eastern Europe at 2am last night. One attempt succeeded before we revoked the session. Please investigate immediately.\\n\\nSecurity Team' },\n    { subject: 'Need to transfer account ownership — founder leaving', body: 'Hi,\\n\\nOur founding CTO is departing next week and we need to transfer the primary account to our new CTO. What is the process and how quickly can it be done?\\n\\nOps Team' },\n    { subject: 'How do I add team members to my workspace?', body: 'Hi,\\n\\nWe just upgraded to the team plan and want to invite 8 colleagues. I found the settings page but the invite button is greyed out. Do I need to verify my email first?\\n\\nThanks' },\n    { subject: 'What are your support hours?', body: 'Hi,\\n\\nI wanted to check what your support hours are and whether you offer phone support or just email and chat. We are in PST timezone.\\n\\nThanks' },\n    { subject: 'Data not syncing between mobile and desktop', body: 'Hi,\\n\\nOur team is seeing inconsistent data between the mobile app and desktop. Records updated on mobile are not appearing on desktop for up to 4 hours. Started happening after last weeks update.\\n\\nPriya Sharma' },\n    { subject: 'Need to upgrade from 10 to 25 seats mid-cycle', body: 'Hi,\\n\\nWe are growing fast and need to add 15 more seats immediately. We are on a monthly plan. Can you prorate the cost for the remainder of this billing cycle?\\n\\nAdmin' },\n  ];\n\n  return emails.map(e => ({ json: e }));\n\n} catch (err) {\n  return [{ json: { generationError: err.message } }];\n}\n"
+      },
+      "id": "node_generate_emails",
+      "name": "Generate Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "notes": "Produces 8 simple email data objects — subject, fromName, body as plain text. No base64, no fake Gmail payload shape. The Gmail Send node downstream handles delivery."
+    },
+    {
+      "parameters": {
+        "sendTo": "dtechimperium@gmail.com",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "node_send_email",
+      "name": "Send Dummy Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [680, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Sends each dummy email to dtechimperium@gmail.com. The Gmail Trigger in the main router workflow will pick these up on the next poll cycle and process them through the full pipeline."
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Email Data": {
+      "main": [
+        [
+          {
+            "node": "Send Dummy Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "Asia/Manila"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "testing" },
+    { "name": "dev-utility" }
+  ],
+  "triggerCount": 0,
+  "updatedAt": "2026-03-27T00:00:00.000Z",
+  "id": "dummy_email_generator"
+}

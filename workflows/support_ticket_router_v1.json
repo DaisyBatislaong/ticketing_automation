@@ -1,0 +1,609 @@
+{
+  "name": "AI-Powered Support Ticket Router",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "node_schedule_trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 200],
+      "notes": "Fires every minute. Replaces Gmail Trigger to avoid the internal 'since last run' timestamp limitation — the Gmail node downstream fetches ALL unlabeled emails on every run."
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "q": "-label:Billing -label:Technical -label:Sales -label:General in:inbox"
+        },
+        "options": {
+          "format": "resolved"
+        }
+      },
+      "id": "node_get_emails",
+      "name": "Get Unlabeled Emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [460, 200],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Fetches up to 10 emails from inbox that have none of the routing labels applied. Runs on every schedule tick — no timestamp tracking, so it catches all unprocessed emails regardless of when they arrived."
+    },
+    {
+      "parameters": {},
+      "id": "node_manual_trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 460],
+      "notes": "Run manually to generate 8 dummy support emails for testing. Feeds into Generate Dummy Emails → Check Newsletter Filter, bypassing Gmail entirely."
+    },
+    {
+      "parameters": {
+        "jsCode": "/*\n * Node: Generate Dummy Emails\n * Purpose: Produce 8 dummy support email items matching the flat resolved\n * format returned by n8n's Gmail node. Fields use capitalized keys to match\n * exactly: Subject, From, To, Date, text, id, threadId.\n *\n * Coverage: 4 categories x 4 priority levels\n * No newsletter headers — all 8 pass through the newsletter filter.\n *\n * Input:  Manual Trigger\n * Output: 8 items in Gmail resolved flat format\n */\n\ntry {\n  const TO = 'dtechimperium@gmail.com';\n  const DATE = 'Thu, 26 Mar 2026 09:00:00 +0800';\n\n  const make = ({ id, subject, from, text }) => ({\n    json: {\n      id,\n      threadId: id,\n      Subject: subject,\n      From: from,\n      To: TO,\n      Date: DATE,\n      text,\n    }\n  });\n\n  return [\n    make({ id: 'dummy_msg_001', subject: 'Payment failed — account suspended', from: 'sarah.chen@techcorp.io', text: 'Hi Support Team,\\n\\nOur payment failed and our account is now suspended. We have a client demo in 2 hours and cannot access anything. This is a production emergency, please help immediately.\\n\\nRegards,\\nSarah Chen' }),\n    make({ id: 'dummy_msg_002', subject: 'Question about my invoice for March', from: 'mike.torres@startup.co', text: 'Hi,\\n\\nI received my invoice for March and noticed I was charged for 5 seats but we only have 3 active users. Can you clarify this discrepancy?\\n\\nThanks,\\nMike Torres' }),\n    make({ id: 'dummy_msg_003', subject: 'API returning 500 errors — production down', from: 'dev-team@enterprise.com', text: 'Hi,\\n\\nOur entire integration is broken. Your API has been returning 500 errors for the last 30 minutes. All our customers are affected. Need immediate assistance.\\n\\nDev Team' }),\n    make({ id: 'dummy_msg_004', subject: 'Webhook not firing for new user signups', from: 'james.wu@devshop.io', text: 'Hello,\\n\\nThe webhook we configured for new user signup events stopped firing yesterday. Our endpoint is receiving nothing. Last successful delivery was 2 days ago.\\n\\nJames Wu' }),\n    make({ id: 'dummy_msg_005', subject: 'Interested in enterprise plan pricing', from: 'procurement@bigcorp.com', text: 'Hello,\\n\\nWe are evaluating your platform for a 200-seat deployment. Can you send over enterprise pricing and connect us with an account executive?\\n\\nProcurement Team' }),\n    make({ id: 'dummy_msg_006', subject: 'Can we schedule a demo?', from: 'founder@earlystage.io', text: 'Hey,\\n\\nJust discovered your product. We are a small team of 4. Would love a quick demo to see if it is a good fit.\\n\\nThanks!' }),\n    make({ id: 'dummy_msg_007', subject: 'How do I export my data?', from: 'lisa.park@agency.com', text: 'Hi,\\n\\nI want to export all our project data as a CSV. I looked through the settings but could not find the export option. Is this possible?\\n\\nThanks,\\nLisa Park' }),\n    make({ id: 'dummy_msg_008', subject: 'Love the new dashboard update', from: 'happy.user@client.org', text: 'Hi team,\\n\\nJust wanted to say the new dashboard redesign is fantastic. The new filtering options save our team so much time. Keep up the great work!\\n\\nA happy customer' }),\n  ];\n\n} catch (err) {\n  return [{ json: { generationError: err.message } }];\n}\n"
+      },
+      "id": "node_generate_emails",
+      "name": "Generate Dummy Emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 460],
+      "notes": "Produces 8 dummy email items with the exact data shape the Gmail Trigger emits: id, threadId, payload.headers (array), payload.body.data (base64). No List-Unsubscribe headers so none are filtered as newsletters. Covers all 4 categories and all 4 priority signal levels."
+    },
+    {
+      "parameters": {
+        "jsCode": "/*\n * Node: Check Newsletter Filter\n * Purpose: Detect and reject newsletters before sending to the LLM.\n * Handles the flat format returned by n8n's Gmail node (resolved format):\n *   - item.json.Subject, From, To (capitalized flat fields)\n *   - item.json.text or item.json.html or item.json.snippet (body)\n *   - Newsletter headers appear as direct flat properties e.g. item.json['List-Unsubscribe']\n *\n * Input:  Gmail node item (flat resolved format) or Generate Dummy Emails item\n * Output: Normalized item with isNewsletter, subject, from, body, gmailMessageId\n */\n\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const d = item.json;\n\n    // Newsletter detection — flat properties from resolved Gmail format\n    const checks = {\n      hasListUnsubscribe: !!d['List-Unsubscribe'],\n      hasListId: !!d['List-ID'] || !!d['List-Id'],\n      hasPrecedenceBulk: (d['Precedence'] ?? '').toLowerCase().includes('bulk'),\n      hasPrecedenceList: (d['Precedence'] ?? '').toLowerCase().includes('list'),\n      hasAutoSubmitted: !!d['Auto-Submitted'],\n      hasXMailingList: !!d['X-Mailing-List'],\n      hasXCampaign: !!d['X-Campaign'] || !!d['X-Campaign-ID'],\n    };\n\n    const isNewsletter = Object.values(checks).some(Boolean);\n    const triggeredRules = Object.entries(checks).filter(([, v]) => v).map(([k]) => k);\n    const filterReason = isNewsletter ? triggeredRules.join(', ') : 'none';\n\n    // Extract fields — Gmail resolved format uses capitalized flat keys\n    const subject = d.Subject ?? d.subject ?? '(no subject)';\n    const from = d.From ?? d.from ?? '(unknown sender)';\n    const to = d.To ?? d.to ?? '';\n    const receivedAt = d.Date ?? d.date ?? $now.toISO();\n    const gmailMessageId = d.id ?? 'unknown';\n    const threadId = d.threadId ?? '';\n\n    // Body — resolved format provides text/html directly, fallback to snippet\n    const body = (d.text ?? d.html ?? d.snippet ?? '').trim().slice(0, 3000);\n\n    results.push({\n      json: {\n        gmailMessageId,\n        threadId,\n        subject,\n        from,\n        to,\n        receivedAt,\n        body,\n        isNewsletter,\n        filterReason,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n\n  } catch (err) {\n    results.push({\n      json: {\n        gmailMessageId: item.json.id ?? 'unknown',\n        subject: '(parse error)',\n        from: '(unknown)',\n        to: '',\n        body: '',\n        isNewsletter: false,\n        filterReason: 'none',\n        parseError: err.message,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n  }\n}\n\nreturn results;\n"
+      },
+      "id": "node_filter_check",
+      "name": "Check Newsletter Filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "onError": "continueRegularOutput",
+      "notes": "Checks List-Unsubscribe and related headers. Tags item with isNewsletter boolean. Also extracts and normalizes all key email fields used downstream. Accepts input from both Gmail Trigger (production) and Generate Dummy Emails (testing)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond_not_newsletter",
+              "leftValue": "={{ $json.isNewsletter }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_if_newsletter",
+      "name": "IF Not Newsletter",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "notes": "TRUE output (pass): not a newsletter — continue to AI classification. FALSE output (stop): newsletter — execution ends here silently. No error logging needed for filtered items."
+    },
+    {
+      "id": "node_llm_chain",
+      "name": "Classify Email",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.4,
+      "position": [1120, 300],
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a support ticket classifier for a B2B SaaS company.\n\nAnalyze the email below and return a JSON object with exactly these fields:\n\n{\n  \"gmailMessageId\": \"<echo the Gmail Message ID provided below>\",\n  \"category\": \"<one of: billing | technical | general | sales>\",\n  \"priority\": \"<one of: urgent | high | normal | low>\",\n  \"summary\": \"<1-2 sentence plain English summary of the issue>\",\n  \"suggestedReply\": \"<a professional, empathetic reply to this email — do not include a subject line, sign off as Support Team>\"\n}\n\nPriority rules:\n- urgent: production down, data loss, security issue, payment failure\n- high: core feature broken, significant business impact, SLA at risk\n- normal: feature question, general issue, minor bug\n- low: feedback, feature request, compliment, general inquiry\n\nCategory rules:\n- billing: invoices, charges, subscriptions, refunds, payment methods\n- technical: bugs, errors, integrations, API issues, performance, access\n- sales: pricing, upgrades, demos, partnerships, procurement\n- general: everything else\n\nIMPORTANT: Return ONLY the JSON object — no markdown, no explanation, no code fences. All four fields are required.\n\nGmail Message ID: {{$json.gmailMessageId}}\nSubject: {{$json.subject}}\nFrom: {{$json.from}}\n\nBody:\n{{$json.body}}"
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Sends the email to Groq via LangChain Basic LLM Chain. The Groq Chat Model sub-node is connected below this node. Output is at $json.text — passed to Parse AI Response node."
+    },
+    {
+      "id": "node_groq_model",
+      "name": "Groq Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [1120, 460],
+      "parameters": {
+        "model": "llama-3.1-8b-instant",
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 1500
+        }
+      },
+      "credentials": {
+        "groqApi": {
+          "id": "REPLACE_WITH_GROQ_CREDENTIAL_ID",
+          "name": "Groq API"
+        }
+      },
+      "notes": "Groq Chat Model sub-node. Uses llama-3.1-8b-instant — fast and free. Temperature 0.2 for consistent classification output."
+    },
+    {
+      "parameters": {
+        "jsCode": "/*\n * Node: Parse AI Response\n * Purpose: Extract and validate the classification JSON from the LangChain\n * Basic LLM Chain response. Defends against:\n *   - Chain errors (error field present on the item)\n *   - Empty or missing LLM text output\n *   - Model returning markdown-fenced JSON despite instructions\n *   - Missing or invalid field values (category, priority, summary, suggestedReply)\n *\n * If parsing fails for any reason, safe fallback values are applied so the\n * item can still be logged to Sheets and routed to the 'general' category\n * for manual review.\n *\n * Input:  Item with LLM response at $json.text\n *         Also carries all upstream fields (subject, from, body, etc.)\n * Output: Item with flattened classification fields added\n */\n\nconst items = $input.all();\nconst results = [];\n\nconst VALID_CATEGORIES = ['billing', 'technical', 'general', 'sales'];\nconst VALID_PRIORITIES = ['urgent', 'high', 'normal', 'low'];\n\nfor (const item of items) {\n  // Preserve all upstream fields throughout\n  const base = { ...item.json };\n\n  // Detect if the LLM chain itself failed (Continue on Fail produces an error key)\n  if (item.json.error) {\n    results.push({\n      json: {\n        ...base,\n        category: 'general',\n        priority: 'normal',\n        summary: 'AI classification unavailable — manual review needed',\n        suggestedReply: '',\n        classificationStatus: 'error',\n        classificationError: `LLM error: ${item.json.error.message ?? JSON.stringify(item.json.error)}`,\n        classifiedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n    continue;\n  }\n\n  try {\n    const rawContent = item.json.text ?? item.json.output;\n    if (!rawContent || typeof rawContent !== 'string') {\n      throw new Error('LLM response content is empty or not a string');\n    }\n\n    // Strip markdown fences — model sometimes ignores instructions\n    const cleaned = rawContent.replace(/```json|```/g, '').trim();\n\n    // Sanitize literal newlines and control chars inside JSON string values\n    const sanitized = cleaned.replace(/\\r?\\n/g, ' ').replace(/\\t/g, ' ');\n\n    // Repair truncated JSON — if the AI hit token limit before closing the object,\n    // close any open string then close the object so JSON.parse can recover\n    let repairable = sanitized.trim();\n    if (!repairable.endsWith('}')) {\n      if (!repairable.endsWith('\"')) repairable += '\"';\n      repairable += '}';\n    }\n\n    let parsed;\n    try {\n      parsed = JSON.parse(repairable);\n    } catch (jsonErr) {\n      throw new Error(`JSON.parse failed: ${jsonErr.message} — raw: ${cleaned.slice(0, 200)}`);\n    }\n\n    // Validate and sanitize each field\n    const gmailMessageId = (parsed.gmailMessageId ?? base.gmailMessageId ?? '').replace(/[<>]/g, '');\n\n    const category = VALID_CATEGORIES.includes(parsed.category)\n      ? parsed.category\n      : 'general';\n\n    const priority = VALID_PRIORITIES.includes(parsed.priority)\n      ? parsed.priority\n      : 'normal';\n\n    const summary = typeof parsed.summary === 'string' && parsed.summary.trim()\n      ? parsed.summary.trim()\n      : 'No summary provided';\n\n    const suggestedReply = typeof parsed.suggestedReply === 'string'\n      ? parsed.suggestedReply.trim()\n      : '';\n\n    const tokensUsed = 0;\n\n    results.push({\n      json: {\n        ...base,\n        gmailMessageId,\n        category,\n        priority,\n        summary,\n        suggestedReply,\n        tokensUsed,\n        classificationStatus: 'success',\n        classificationError: '',\n        classifiedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n\n  } catch (err) {\n    // Fallback — item still proceeds so it can be logged and manually reviewed\n    results.push({\n      json: {\n        ...base,\n        category: 'general',\n        priority: 'normal',\n        summary: 'AI parse failed — manual review needed',\n        suggestedReply: '',\n        tokensUsed: 0,\n        classificationStatus: 'parse_error',\n        classificationError: err.message,\n        classifiedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n  }\n}\n\nreturn results;\n"
+      },
+      "id": "node_parse_ai",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300],
+      "notes": "Defensive parser for LangChain LLM Chain response. Reads from $json.text. Validates all four classification fields. On any failure, applies safe fallback values so the item still reaches the Sheets log and manual review queue."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "__rl": true,
+          "mode": "id"
+        },
+        "sheetName": {
+          "value": "Tickets",
+          "__rl": true,
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $json.processedAt }}",
+            "Gmail Message ID": "={{ $json.gmailMessageId }}",
+            "Thread ID": "={{ $json.threadId }}",
+            "Subject": "={{ $json.subject }}",
+            "From": "={{ $json.from }}",
+            "To": "={{ $json.to }}",
+            "Category": "={{ $json.category }}",
+            "Priority": "={{ $json.priority }}",
+            "Summary": "={{ $json.summary }}",
+            "Suggested Reply": "={{ $json.suggestedReply }}",
+            "Classification Status": "={{ $json.classificationStatus }}",
+            "Classification Error": "={{ $json.classificationError }}",
+            "Tokens Used": "={{ $json.tokensUsed }}",
+            "Classified At": "={{ $json.classifiedAt }}",
+            "Execution ID": "={{ $execution.id }}"
+          }
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "node_sheets_log",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1560, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Appends one row per email to the Tickets sheet. Runs BEFORE routing — log first, act second. Continue on Fail: if Sheets write fails, routing still proceeds so no emails are lost."
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "billing",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "billing"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "technical",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "technical"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "sales",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sales"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.category }}",
+                    "rightValue": "general",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "general"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "node_route_switch",
+      "name": "Route by Category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1780, 300],
+      "notes": "Routes emails by category to the appropriate team label/action. Four named outputs: billing, technical, sales, general. Fallback output catches unexpected category values."
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.gmailMessageId }}",
+        "labelIds": ["={{ $env.GMAIL_LABEL_BILLING }}"],
+        "options": {}
+      },
+      "id": "node_label_billing",
+      "name": "Label: Billing",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2000, 100],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Applies Gmail label 'support/billing' to the original email. Replace REPLACE_WITH_BILLING_LABEL_ID with the actual Gmail label ID from your account."
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.gmailMessageId }}",
+        "labelIds": ["={{ $env.GMAIL_LABEL_TECHNICAL }}"],
+        "options": {}
+      },
+      "id": "node_label_technical",
+      "name": "Label: Technical",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2000, 240],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Applies Gmail label 'support/technical' to the original email."
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.gmailMessageId }}",
+        "labelIds": ["={{ $env.GMAIL_LABEL_SALES }}"],
+        "options": {}
+      },
+      "id": "node_label_sales",
+      "name": "Label: Sales",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2000, 380],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Applies Gmail label 'support/sales' to the original email."
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.gmailMessageId }}",
+        "labelIds": ["={{ $env.GMAIL_LABEL_GENERAL }}"],
+        "options": {}
+      },
+      "id": "node_label_general",
+      "name": "Label: General",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2000, 520],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Applies Gmail label 'support/general' to the original email."
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.gmailMessageId }}",
+        "labelIds": ["={{ $env.GMAIL_LABEL_GENERAL }}"],
+        "options": {}
+      },
+      "id": "node_label_fallback",
+      "name": "Label: Fallback (General)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2000, 660],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Catches the Switch fallback output — unexpected category values get labeled as general. This should rarely fire; if it fires often, check the Parse AI Response node."
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Unlabeled Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Unlabeled Emails": {
+      "main": [
+        [
+          {
+            "node": "Check Newsletter Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Dummy Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Dummy Emails": {
+      "main": [
+        [
+          {
+            "node": "Check Newsletter Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Newsletter Filter": {
+      "main": [
+        [
+          {
+            "node": "IF Not Newsletter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Not Newsletter": {
+      "main": [
+        [
+          {
+            "node": "Classify Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Classify Email": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Classify Email",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Route by Category",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Category": {
+      "main": [
+        [
+          {
+            "node": "Label: Billing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Technical",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Sales",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: General",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Label: Fallback (General)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {
+    "Get Unlabeled Emails": [
+      {
+        "json": {
+          "id": "test_msg_001",
+          "threadId": "test_thread_001",
+          "payload": {
+            "headers": [
+              { "name": "Subject", "value": "Cannot access my account — getting 403 error" },
+              { "name": "From", "value": "john.doe@example.com" },
+              { "name": "To", "value": "support@yourcompany.com" },
+              { "name": "Date", "value": "Thu, 26 Mar 2026 09:00:00 +0800" },
+              { "name": "Message-ID", "value": "<test001@example.com>" }
+            ],
+            "body": {
+              "data": "SGkgU3VwcG9ydCBUZWFtLAoKSSBoYXZlIGJlZW4gdHJ5aW5nIHRvIGxvZyBpbnRvIG15IGFjY291bnQgc2luY2UgeWVzdGVyZGF5IGJ1dCBrZWVwIGdldHRpbmcgYSA0MDMgRm9yYmlkZGVuIGVycm9yLiBUaGlzIGlzIGJsb2NraW5nIG15IHdob2xlIHRlYW0gZnJvbSB3b3JraW5nLiBQbGVhc2UgaGVscCBhc2FwLgoKUmVnYXJkcywKSm9obg=="
+            }
+          }
+        }
+      }
+    ]
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_ERROR_WORKFLOW_ID",
+    "timezone": "Asia/Manila"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "support" },
+    { "name": "ai" },
+    { "name": "email" },
+    { "name": "production" },
+    { "name": "testing" },
+    { "name": "dev-utility" }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-03-27T00:00:00.000Z",
+  "id": "support_ticket_router_v1"
+}
