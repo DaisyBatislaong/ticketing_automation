@@ -6,7 +6,7 @@ Analyze the email below and return a JSON object with exactly these fields:
   "category": "<one of: billing | technical | general | sales>",
   "priority": "<one of: urgent | high | normal | low>",
   "summary": "<1-2 sentence plain English summary of the issue>",
-  "suggestedReply": "<a professional, empathetic reply to this email — do not include a subject line, sign off as Support Team>"
+  "suggestedReply": "<a professional, empathetic reply to this email in at most 80 words — do not include a subject line, sign off as Support Team>"
 }
 
 Priority rules:
@@ -25,6 +25,8 @@ IMPORTANT:
 - Return ONLY the JSON object — no markdown, no explanation, no code fences
 - All four fields are required
 - If the email is ambiguous, default category to "general" and priority to "normal"
+- summary: maximum 35 words
+- suggestedReply: maximum 80 words
 
 Email to classify:
 Subject: {{SUBJECT}}

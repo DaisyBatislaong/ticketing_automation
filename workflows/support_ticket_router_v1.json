@@ -16,14 +16,17 @@
       "name": "Schedule Trigger",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [240, 200],
+      "position": [
+        240,
+        200
+      ],
       "notes": "Fires every minute. Replaces Gmail Trigger to avoid the internal 'since last run' timestamp limitation — the Gmail node downstream fetches ALL unlabeled emails on every run."
     },
     {
       "parameters": {
         "operation": "getAll",
         "returnAll": false,
-        "limit": 10,
+        "limit": 3,
         "filters": {
           "q": "-label:Billing -label:Technical -label:Sales -label:General in:inbox"
         },
@@ -35,7 +38,10 @@
       "name": "Get Unlabeled Emails",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [460, 200],
+      "position": [
+        460,
+        200
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -43,7 +49,7 @@
         }
       },
       "onError": "continueRegularOutput",
-      "notes": "Fetches up to 10 emails from inbox that have none of the routing labels applied. Runs on every schedule tick — no timestamp tracking, so it catches all unprocessed emails regardless of when they arrived."
+      "notes": "Fetches up to 3 emails per run from inbox that have none of the routing labels applied. Keeps model requests in small batches to avoid token limit issues while still processing continuously every minute."
     },
     {
       "parameters": {},
@@ -51,7 +57,10 @@
       "name": "Manual Trigger",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
-      "position": [240, 460],
+      "position": [
+        240,
+        460
+      ],
       "notes": "Run manually to generate 8 dummy support emails for testing. Feeds into Generate Dummy Emails → Check Newsletter Filter, bypassing Gmail entirely."
     },
     {
@@ -62,18 +71,24 @@
       "name": "Generate Dummy Emails",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [460, 460],
+      "position": [
+        460,
+        460
+      ],
       "notes": "Produces 8 dummy email items with the exact data shape the Gmail Trigger emits: id, threadId, payload.headers (array), payload.body.data (base64). No List-Unsubscribe headers so none are filtered as newsletters. Covers all 4 categories and all 4 priority signal levels."
     },
     {
       "parameters": {
-        "jsCode": "/*\n * Node: Check Newsletter Filter\n * Purpose: Detect and reject newsletters before sending to the LLM.\n * Handles the flat format returned by n8n's Gmail node (resolved format):\n *   - item.json.Subject, From, To (capitalized flat fields)\n *   - item.json.text or item.json.html or item.json.snippet (body)\n *   - Newsletter headers appear as direct flat properties e.g. item.json['List-Unsubscribe']\n *\n * Input:  Gmail node item (flat resolved format) or Generate Dummy Emails item\n * Output: Normalized item with isNewsletter, subject, from, body, gmailMessageId\n */\n\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const d = item.json;\n\n    // Newsletter detection — flat properties from resolved Gmail format\n    const checks = {\n      hasListUnsubscribe: !!d['List-Unsubscribe'],\n      hasListId: !!d['List-ID'] || !!d['List-Id'],\n      hasPrecedenceBulk: (d['Precedence'] ?? '').toLowerCase().includes('bulk'),\n      hasPrecedenceList: (d['Precedence'] ?? '').toLowerCase().includes('list'),\n      hasAutoSubmitted: !!d['Auto-Submitted'],\n      hasXMailingList: !!d['X-Mailing-List'],\n      hasXCampaign: !!d['X-Campaign'] || !!d['X-Campaign-ID'],\n    };\n\n    const isNewsletter = Object.values(checks).some(Boolean);\n    const triggeredRules = Object.entries(checks).filter(([, v]) => v).map(([k]) => k);\n    const filterReason = isNewsletter ? triggeredRules.join(', ') : 'none';\n\n    // Extract fields — Gmail resolved format uses capitalized flat keys\n    const subject = d.Subject ?? d.subject ?? '(no subject)';\n    const from = d.From ?? d.from ?? '(unknown sender)';\n    const to = d.To ?? d.to ?? '';\n    const receivedAt = d.Date ?? d.date ?? $now.toISO();\n    const gmailMessageId = d.id ?? 'unknown';\n    const threadId = d.threadId ?? '';\n\n    // Body — resolved format provides text/html directly, fallback to snippet\n    const body = (d.text ?? d.html ?? d.snippet ?? '').trim().slice(0, 3000);\n\n    results.push({\n      json: {\n        gmailMessageId,\n        threadId,\n        subject,\n        from,\n        to,\n        receivedAt,\n        body,\n        isNewsletter,\n        filterReason,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n\n  } catch (err) {\n    results.push({\n      json: {\n        gmailMessageId: item.json.id ?? 'unknown',\n        subject: '(parse error)',\n        from: '(unknown)',\n        to: '',\n        body: '',\n        isNewsletter: false,\n        filterReason: 'none',\n        parseError: err.message,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n  }\n}\n\nreturn results;\n"
+        "jsCode": "/*\n * Node: Check Newsletter Filter\n * Purpose: Detect and reject newsletters before sending to the LLM.\n * Handles the flat format returned by n8n's Gmail node (resolved format):\n *   - item.json.Subject, From, To (capitalized flat fields)\n *   - item.json.text or item.json.html or item.json.snippet (body)\n *   - Newsletter headers appear as direct flat properties e.g. item.json['List-Unsubscribe']\n *\n * Input:  Gmail node item (flat resolved format) or Generate Dummy Emails item\n * Output: Normalized item with isNewsletter, subject, from, body, gmailMessageId\n */\n\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  try {\n    const d = item.json;\n\n    // Newsletter detection — flat properties from resolved Gmail format\n    const checks = {\n      hasListUnsubscribe: !!d['List-Unsubscribe'],\n      hasListId: !!d['List-ID'] || !!d['List-Id'],\n      hasPrecedenceBulk: (d['Precedence'] ?? '').toLowerCase().includes('bulk'),\n      hasPrecedenceList: (d['Precedence'] ?? '').toLowerCase().includes('list'),\n      hasAutoSubmitted: !!d['Auto-Submitted'],\n      hasXMailingList: !!d['X-Mailing-List'],\n      hasXCampaign: !!d['X-Campaign'] || !!d['X-Campaign-ID'],\n    };\n\n    const isNewsletter = Object.values(checks).some(Boolean);\n    const triggeredRules = Object.entries(checks).filter(([, v]) => v).map(([k]) => k);\n    const filterReason = isNewsletter ? triggeredRules.join(', ') : 'none';\n\n    // Extract fields — Gmail resolved format uses capitalized flat keys\n    const subject = d.Subject ?? d.subject ?? '(no subject)';\n    const from = d.From ?? d.from ?? '(unknown sender)';\n    const to = d.To ?? d.to ?? '';\n    const receivedAt = d.Date ?? d.date ?? $now.toISO();\n    const gmailMessageId = d.id ?? 'unknown';\n    const threadId = d.threadId ?? '';\n\n    // Body — resolved format provides text/html directly, fallback to snippet\n    const body = (d.text ?? d.html ?? d.snippet ?? '').trim().slice(0, 1200);\n\n    results.push({\n      json: {\n        gmailMessageId,\n        threadId,\n        subject,\n        from,\n        to,\n        receivedAt,\n        body,\n        isNewsletter,\n        filterReason,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n\n  } catch (err) {\n    results.push({\n      json: {\n        gmailMessageId: item.json.id ?? 'unknown',\n        subject: '(parse error)',\n        from: '(unknown)',\n        to: '',\n        body: '',\n        isNewsletter: false,\n        filterReason: 'none',\n        parseError: err.message,\n        processedAt: $now.setZone('Asia/Manila').toISO(),\n      }\n    });\n  }\n}\n\nreturn results;\n"
       },
       "id": "node_filter_check",
       "name": "Check Newsletter Filter",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [680, 300],
+      "position": [
+        680,
+        300
+      ],
       "onError": "continueRegularOutput",
       "notes": "Checks List-Unsubscribe and related headers. Tags item with isNewsletter boolean. Also extracts and normalizes all key email fields used downstream. Accepts input from both Gmail Trigger (production) and Generate Dummy Emails (testing)."
     },
@@ -104,7 +119,10 @@
       "name": "IF Not Newsletter",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
-      "position": [900, 300],
+      "position": [
+        900,
+        300
+      ],
       "notes": "TRUE output (pass): not a newsletter — continue to AI classification. FALSE output (stop): newsletter — execution ends here silently. No error logging needed for filtered items."
     },
     {
@@ -112,10 +130,13 @@
       "name": "Classify Email",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.4,
-      "position": [1120, 300],
+      "position": [
+        1120,
+        300
+      ],
       "parameters": {
         "promptType": "define",
-        "text": "=You are a support ticket classifier for a B2B SaaS company.\n\nAnalyze the email below and return a JSON object with exactly these fields:\n\n{\n  \"gmailMessageId\": \"<echo the Gmail Message ID provided below>\",\n  \"category\": \"<one of: billing | technical | general | sales>\",\n  \"priority\": \"<one of: urgent | high | normal | low>\",\n  \"summary\": \"<1-2 sentence plain English summary of the issue>\",\n  \"suggestedReply\": \"<a professional, empathetic reply to this email — do not include a subject line, sign off as Support Team>\"\n}\n\nPriority rules:\n- urgent: production down, data loss, security issue, payment failure\n- high: core feature broken, significant business impact, SLA at risk\n- normal: feature question, general issue, minor bug\n- low: feedback, feature request, compliment, general inquiry\n\nCategory rules:\n- billing: invoices, charges, subscriptions, refunds, payment methods\n- technical: bugs, errors, integrations, API issues, performance, access\n- sales: pricing, upgrades, demos, partnerships, procurement\n- general: everything else\n\nIMPORTANT: Return ONLY the JSON object — no markdown, no explanation, no code fences. All four fields are required.\n\nGmail Message ID: {{$json.gmailMessageId}}\nSubject: {{$json.subject}}\nFrom: {{$json.from}}\n\nBody:\n{{$json.body}}"
+        "text": "=You are a support ticket classifier for a B2B SaaS company.\n\nAnalyze the email below and return a JSON object with exactly these fields:\n\n{\n  \"gmailMessageId\": \"<echo the Gmail Message ID provided below>\",\n  \"category\": \"<one of: billing | technical | general | sales>\",\n  \"priority\": \"<one of: urgent | high | normal | low>\",\n  \"summary\": \"<1-2 sentence plain English summary of the issue>\",\n  \"suggestedReply\": \"<a professional, empathetic reply to this email in at most 80 words — do not include a subject line, sign off as Support Team>\"\n}\n\nPriority rules:\n- urgent: production down, data loss, security issue, payment failure\n- high: core feature broken, significant business impact, SLA at risk\n- normal: feature question, general issue, minor bug\n- low: feedback, feature request, compliment, general inquiry\n\nCategory rules:\n- billing: invoices, charges, subscriptions, refunds, payment methods\n- technical: bugs, errors, integrations, API issues, performance, access\n- sales: pricing, upgrades, demos, partnerships, procurement\n- general: everything else\n\nIMPORTANT: Return ONLY the JSON object — no markdown, no explanation, no code fences. All four fields are required.\nLength rules:\n- summary: maximum 35 words\n- suggestedReply: maximum 80 words\n\nGmail Message ID: {{$json.gmailMessageId}}\nSubject: {{$json.subject}}\nFrom: {{$json.from}}\n\nBody:\n{{$json.body}}"
       },
       "onError": "continueRegularOutput",
       "notes": "Sends the email to Groq via LangChain Basic LLM Chain. The Groq Chat Model sub-node is connected below this node. Output is at $json.text — passed to Parse AI Response node."
@@ -125,12 +146,15 @@
       "name": "Groq Chat Model",
       "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
       "typeVersion": 1,
-      "position": [1120, 460],
+      "position": [
+        1120,
+        460
+      ],
       "parameters": {
         "model": "llama-3.1-8b-instant",
         "options": {
           "temperature": 0.2,
-          "maxTokens": 1500
+          "maxTokens": 350
         }
       },
       "credentials": {
@@ -149,7 +173,10 @@
       "name": "Parse AI Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1340, 300],
+      "position": [
+        1340,
+        300
+      ],
       "notes": "Defensive parser for LangChain LLM Chain response. Reads from $json.text. Validates all four classification fields. On any failure, applies safe fallback values so the item still reaches the Sheets log and manual review queue."
     },
     {
@@ -193,7 +220,10 @@
       "name": "Log to Google Sheets",
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.4,
-      "position": [1560, 300],
+      "position": [
+        1560,
+        300
+      ],
       "credentials": {
         "googleSheetsOAuth2Api": {
           "id": "REPLACE_WITH_SHEETS_CREDENTIAL_ID",
@@ -304,21 +334,29 @@
       "name": "Route by Category",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3,
-      "position": [1780, 300],
+      "position": [
+        1780,
+        300
+      ],
       "notes": "Routes emails by category to the appropriate team label/action. Four named outputs: billing, technical, sales, general. Fallback output catches unexpected category values."
     },
     {
       "parameters": {
         "operation": "addLabels",
         "messageId": "={{ $json.gmailMessageId }}",
-        "labelIds": ["={{ $env.GMAIL_LABEL_BILLING }}"],
+        "labelIds": [
+          "={{ $env.GMAIL_LABEL_BILLING }}"
+        ],
         "options": {}
       },
       "id": "node_label_billing",
       "name": "Label: Billing",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [2000, 100],
+      "position": [
+        2000,
+        100
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -332,14 +370,19 @@
       "parameters": {
         "operation": "addLabels",
         "messageId": "={{ $json.gmailMessageId }}",
-        "labelIds": ["={{ $env.GMAIL_LABEL_TECHNICAL }}"],
+        "labelIds": [
+          "={{ $env.GMAIL_LABEL_TECHNICAL }}"
+        ],
         "options": {}
       },
       "id": "node_label_technical",
       "name": "Label: Technical",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [2000, 240],
+      "position": [
+        2000,
+        240
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -353,14 +396,19 @@
       "parameters": {
         "operation": "addLabels",
         "messageId": "={{ $json.gmailMessageId }}",
-        "labelIds": ["={{ $env.GMAIL_LABEL_SALES }}"],
+        "labelIds": [
+          "={{ $env.GMAIL_LABEL_SALES }}"
+        ],
         "options": {}
       },
       "id": "node_label_sales",
       "name": "Label: Sales",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [2000, 380],
+      "position": [
+        2000,
+        380
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -374,14 +422,19 @@
       "parameters": {
         "operation": "addLabels",
         "messageId": "={{ $json.gmailMessageId }}",
-        "labelIds": ["={{ $env.GMAIL_LABEL_GENERAL }}"],
+        "labelIds": [
+          "={{ $env.GMAIL_LABEL_GENERAL }}"
+        ],
         "options": {}
       },
       "id": "node_label_general",
       "name": "Label: General",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [2000, 520],
+      "position": [
+        2000,
+        520
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -395,14 +448,19 @@
       "parameters": {
         "operation": "addLabels",
         "messageId": "={{ $json.gmailMessageId }}",
-        "labelIds": ["={{ $env.GMAIL_LABEL_GENERAL }}"],
+        "labelIds": [
+          "={{ $env.GMAIL_LABEL_GENERAL }}"
+        ],
         "options": {}
       },
       "id": "node_label_fallback",
       "name": "Label: Fallback (General)",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
-      "position": [2000, 660],
+      "position": [
+        2000,
+        660
+      ],
       "credentials": {
         "gmailOAuth2": {
           "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
@@ -573,11 +631,26 @@
           "threadId": "test_thread_001",
           "payload": {
             "headers": [
-              { "name": "Subject", "value": "Cannot access my account — getting 403 error" },
-              { "name": "From", "value": "john.doe@example.com" },
-              { "name": "To", "value": "support@yourcompany.com" },
-              { "name": "Date", "value": "Thu, 26 Mar 2026 09:00:00 +0800" },
-              { "name": "Message-ID", "value": "<test001@example.com>" }
+              {
+                "name": "Subject",
+                "value": "Cannot access my account — getting 403 error"
+              },
+              {
+                "name": "From",
+                "value": "john.doe@example.com"
+              },
+              {
+                "name": "To",
+                "value": "support@yourcompany.com"
+              },
+              {
+                "name": "Date",
+                "value": "Thu, 26 Mar 2026 09:00:00 +0800"
+              },
+              {
+                "name": "Message-ID",
+                "value": "<test001@example.com>"
+              }
             ],
             "body": {
               "data": "SGkgU3VwcG9ydCBUZWFtLAoKSSBoYXZlIGJlZW4gdHJ5aW5nIHRvIGxvZyBpbnRvIG15IGFjY291bnQgc2luY2UgeWVzdGVyZGF5IGJ1dCBrZWVwIGdldHRpbmcgYSA0MDMgRm9yYmlkZGVuIGVycm9yLiBUaGlzIGlzIGJsb2NraW5nIG15IHdob2xlIHRlYW0gZnJvbSB3b3JraW5nLiBQbGVhc2UgaGVscCBhc2FwLgoKUmVnYXJkcywKSm9obg=="
@@ -596,12 +669,24 @@
   },
   "staticData": null,
   "tags": [
-    { "name": "support" },
-    { "name": "ai" },
-    { "name": "email" },
-    { "name": "production" },
-    { "name": "testing" },
-    { "name": "dev-utility" }
+    {
+      "name": "support"
+    },
+    {
+      "name": "ai"
+    },
+    {
+      "name": "email"
+    },
+    {
+      "name": "production"
+    },
+    {
+      "name": "testing"
+    },
+    {
+      "name": "dev-utility"
+    }
   ],
   "triggerCount": 2,
   "updatedAt": "2026-03-27T00:00:00.000Z",
